@@ -21,7 +21,9 @@ link on another device.
 - **Latency** — 20 small requests in a row: the median and the 95th percentile.
 - **Small files** — 300 generated files (180 scripts, 90 images, 30 stylesheets, about 2.9 MB)
   fetched 12 at a time, as a browser loads a page.
-- **Download** — the server streams incompressible bytes for 5 seconds.
+- **Download** — the server streams incompressible bytes for 5 seconds. With a tunnel of
+  client 0.5.2+ the body of this one answer goes over every connection at once, so the
+  speed is that of all of them together; the log line `spread` shows the share of each.
 - **Four files at once** — four such downloads in parallel, as a page with several heavy
   files; the number is their sum. A tunnel opens several connections to the owner's machine,
   so this shows what they give together.
@@ -40,6 +42,8 @@ Nothing is cached: every measured answer carries `cache-control: no-store`.
 Under the cards. One line per test (the tunnel's and the control's), plus the path — `direct (p2p)`, `RELAY` or `NO TUNNEL` —
 read from the tunnel's connector (`window.virunx`) when there is one, the browser and the
 network estimate. The button copies it; without the clipboard the text is selected instead.
+With a 0.5.2+ tunnel the line `spread` shows the share of each connection in the answers
+that went over all of them at once.
 
 `server.mjs` prints one line per request to stdout.
 

@@ -81,7 +81,7 @@
   function channel() {
     const v = window.virunx;
     if (!v) return { kind: 'warn', text: 'без туннеля virunx', raw: null };
-    const raw = { state: v.state, channels: v.channels, candidates: v.candidates, retries: v.retries, lastError: v.lastError, cookies: v.cookies, marks: v.marks };
+    const raw = { state: v.state, channels: v.channels, candidates: v.candidates, retries: v.retries, lastError: v.lastError, cookies: v.cookies, marks: v.marks, ...(v.stripeIn ? { stripeIn: v.stripeIn } : {}) };
     if (v.state === 'connected') return { kind: 'ok', text: 'напрямую (p2p)', raw };
     return { kind: 'warn', text: 'через релей — прямой канал ' + (v.state || 'не открыт'), raw };
   }
@@ -373,6 +373,11 @@
     L.push('browser  ' + navigator.userAgent);
     L.push('screen   ' + window.innerWidth + 'x' + window.innerHeight + ' · dpr ' + window.devicePixelRatio);
     if (v && v.marks) L.push('marks    ' + v.marks.map((m) => m[0] + '@' + m[1]).join(' '));
+    /* один ответ идёт сразу по всем соединениям (virunx 0.5.2+, UD-070): доля байт на каждое */
+    if (v && v.stripeIn && v.stripeIn.some((n) => n > 0)) {
+      const sum = v.stripeIn.reduce((a, b) => a + b, 0);
+      L.push('spread   ' + v.stripeIn.map((n) => Math.round((n * 100) / sum) + ' %').join(', ') + ' of the spread answers per connection');
+    }
     if (o.latency) L.push('latency  p50 ' + Math.round(o.latency.p50) + ' ms · p95 ' + Math.round(o.latency.p95) + ' ms · ' + o.latency.n + ' requests');
     if (o.small) L.push('small    ' + o.small.ok + '/' + o.small.count + ' files · ' + (o.small.bytes / MB).toFixed(2) + ' MB · ' + (o.small.ms / 1000).toFixed(2) + ' s · ' + o.small.perSec.toFixed(0) + ' files/s · per file p50 ' + Math.round(o.small.p50) + ' ms, p95 ' + Math.round(o.small.p95) + ' ms · pool ' + o.small.pool + ' · failed ' + o.small.failed);
     if (o.down) {
