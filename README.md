@@ -43,7 +43,8 @@ Under the cards. One line per test (the tunnel's and the control's), plus the pa
 read from the tunnel's connector (`window.virunx`) when there is one, the browser and the
 network estimate. The button copies it; without the clipboard the text is selected instead.
 With a 0.5.2+ tunnel the line `spread` shows the share of each connection in the answers
-that went over all of them at once.
+that went over all of them at once, and `repeats` — the share of the frames the page got
+again: a frame it already had, or one of an answer that is already over.
 
 `server.mjs` prints one line per request to stdout.
 
