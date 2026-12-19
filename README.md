@@ -26,11 +26,15 @@ link on another device.
   is checked: the server answers with the number of bytes it received, and a body that did not
   arrive whole is shown in red.
 
+- **Control** — the same download and upload over plain HTTPS to the nearest Cloudflare edge
+  (`speed.cloudflare.com`), without the tunnel: what the network itself can do, next to what the
+  tunnel does. The log ends with the ratio of the two.
+
 Nothing is cached: every measured answer carries `cache-control: no-store`.
 
 ## The log
 
-Under the cards. One line per test, plus the path — `direct (p2p)`, `RELAY` or `NO TUNNEL` —
+Under the cards. One line per test (the tunnel's and the control's), plus the path — `direct (p2p)`, `RELAY` or `NO TUNNEL` —
 read from the tunnel's connector (`window.virunx`) when there is one, the browser and the
 network estimate. The button copies it; without the clipboard the text is selected instead.
 

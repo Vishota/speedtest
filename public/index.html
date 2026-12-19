@@ -50,6 +50,8 @@
     <div class="card" id="c-up"><div class="label">Отдача</div><div class="value">—</div><div class="note"></div><div class="bar"></div></div>
     <div class="card" id="c-small"><div class="label">Маленькие файлы</div><div class="value">—</div><div class="note"></div><div class="bar"></div></div>
     <div class="card" id="c-lat"><div class="label">Задержка</div><div class="value">—</div><div class="note"></div><div class="bar"></div></div>
+    <div class="card" id="c-cdown"><div class="label">Загрузка — контроль из интернета</div><div class="value">—</div><div class="note"></div><div class="bar"></div></div>
+    <div class="card" id="c-cup"><div class="label">Отдача — контроль в интернет</div><div class="value">—</div><div class="note"></div><div class="bar"></div></div>
   </div>
   <details>
     <summary>Лог — скопируйте и отправьте разработчику</summary>
@@ -155,10 +157,10 @@
     return r;
   }
 
-  /* большой файл: сервер льёт 5 секунд, страница считает байты */
+  /* большой файл: сервер льёт 8 секунд, страница считает байты */
   async function measureDown(c) {
     const a = now();
-    const r = await fetch(uniq('/api/big?sec=5'), { cache: 'no-store' });
+    const r = await fetch(uniq('/api/big?sec=8'), { cache: 'no-store' });
     if (!r.ok) throw new Error('HTTP ' + r.status);
     const ttfb = now() - a;
     const reader = r.body.getReader();
@@ -218,6 +220,70 @@
     return out;
   }
 
+  /* контроль: те же загрузка и отдача по обычному HTTPS до ближайшего узла Cloudflare, минуя
+   * туннель. Так в одном логе рядом стоят возможности самой сети и то, что даёт туннель */
+  const INTERNET = 'https://speed.cloudflare.com';
+
+  async function measureControlDown(c) {
+    let bytes = 0;
+    let first = 0;
+    let bucketStart = 0;
+    let bucketBytes = 0;
+    const perSecond = [];
+    while (!first || now() - first < 8000) {
+      const ctl = new AbortController();
+      const r = await fetch(INTERNET + '/__down?bytes=50000000&r=' + Math.random().toString(36).slice(2), { mode: 'cors', cache: 'no-store', signal: ctl.signal });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const reader = r.body.getReader();
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!first) { first = now(); bucketStart = first; }
+          bytes += value.byteLength;
+          bucketBytes += value.byteLength;
+          const t = now();
+          if (t - bucketStart >= 1000) {
+            perSecond.push(+mbit(bucketBytes, t - bucketStart).toFixed(1));
+            bucketBytes = 0;
+            bucketStart = t;
+            c.live(fmt(mbit(bytes, t - first)) + '<small>Мбит/с</small>');
+          }
+          if (t - first >= 8000) { ctl.abort(); break; }
+        }
+      } catch (e) {
+        if (!first || now() - first < 7000) throw e; // aborted on purpose after the full run only
+      }
+    }
+    const ms = now() - first;
+    const out = { bytes, ms, avg: mbit(bytes, ms), peak: Math.max(0, ...perSecond), perSecond };
+    c.done(fmt(out.avg) + '<small>Мбит/с</small>', (bytes / MB).toFixed(1) + ' МБ за ' + (ms / 1000).toFixed(1) + ' с; пик ' + fmt(out.peak));
+    return out;
+  }
+
+  async function measureControlUp(c) {
+    let size = MB;
+    const rates = [];
+    let bytes = 0;
+    const t0 = now();
+    for (let i = 0; i < 60; i++) {
+      if (i > 1 && now() - t0 > 5000) break;
+      const a = now();
+      const r = await fetch(INTERNET + '/__up', { method: 'POST', body: new Blob([new Uint8Array(size)]), mode: 'cors', cache: 'no-store' });
+      await r.arrayBuffer().catch(() => {});
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const ms = now() - a;
+      bytes += size;
+      rates.push(mbit(size, ms));
+      c.live(fmt(mbit(bytes, now() - t0)) + '<small>Мбит/с</small>');
+      if (i === 0 && ms > 0) size = Math.max(MB, Math.min(32 * MB, Math.round((bytes / ms) * 2500 / MB) * MB));
+    }
+    const ms = now() - t0;
+    const out = { bytes, ms, requests: rates.length, size, avg: mbit(bytes, ms), best: Math.max(...rates), rates };
+    c.done(fmt(out.avg) + '<small>Мбит/с</small>', (bytes / MB).toFixed(1) + ' МБ за ' + (ms / 1000).toFixed(1) + ' с; лучший запрос ' + fmt(out.best));
+    return out;
+  }
+
   function renderLog(o) {
     const v = o.channelAfter || o.channelBefore;
     const cands = v && v.candidates && v.candidates.length ? v.candidates.join(', ') : '—';
@@ -240,6 +306,12 @@
       L.push('upload   ' + fmt(o.up.avg) + ' Mbit/s · best request ' + fmt(o.up.best) + ' · ' + (o.up.bytes / MB).toFixed(1) + ' MB in ' + (o.up.ms / 1000).toFixed(2) + ' s · ' + o.up.requests + ' requests of ' + o.up.size / MB + ' MB' + (o.up.cut ? ' · CUT ' + o.up.cut + ' requests did not arrive whole' : ' · all arrived whole'));
       L.push('         per request: ' + o.up.rates.map(fmt).join(' '));
     }
+    if (o.controlDown) {
+      L.push('internet download ' + fmt(o.controlDown.avg) + ' Mbit/s · peak ' + fmt(o.controlDown.peak) + ' · plain HTTPS to Cloudflare, no tunnel');
+      L.push('         per second: ' + o.controlDown.perSecond.join(' '));
+    }
+    if (o.controlUp) L.push('internet upload ' + fmt(o.controlUp.avg) + ' Mbit/s · best request ' + fmt(o.controlUp.best) + ' · plain HTTPS to Cloudflare, no tunnel');
+    if (o.down && o.controlDown && o.controlDown.avg > 0) L.push('ratio    tunnel / internet, download: ' + Math.round((o.down.avg / o.controlDown.avg) * 100) + ' %');
     L.push('errors   ' + (errors.length ? errors.join(' | ') : 'none'));
     return L.join('\n');
   }
@@ -250,13 +322,15 @@
     $('again').disabled = true;
     errors.length = 0;
     $('log').textContent = '';
-    ['c-down', 'c-up', 'c-small', 'c-lat'].forEach((id) => card(id).reset());
+    ['c-down', 'c-up', 'c-small', 'c-lat', 'c-cdown', 'c-cup'].forEach((id) => card(id).reset());
     const o = { started: new Date() };
     o.channelBefore = (await waitChannel()).raw;
     o.latency = await test('c-lat', 'latency', measureLatency);
     o.small = await test('c-small', 'small files', measureSmall);
     o.down = await test('c-down', 'download', measureDown);
     o.up = await test('c-up', 'upload', measureUp);
+    o.controlDown = await test('c-cdown', 'internet download', measureControlDown);
+    o.controlUp = await test('c-cup', 'internet upload', measureControlUp);
     const after = showChannel();
     o.channelAfter = after.raw;
     o.direct = after.kind === 'ok';
