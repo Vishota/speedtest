@@ -1,0 +1,44 @@
+# speedtest
+
+A one-page speed test of a connection: download, upload, 300 small files (scripts, images,
+styles — like a page's assets) and request latency. No dependencies, no build step.
+
+Made to measure [virunx](https://github.com/Vishota/virunx) tunnels from another device. In a
+tunnel the page says whether the traffic goes direct (p2p) or through the relay, and it gives a
+log to copy for the developer.
+
+## Run
+
+```
+node server.mjs 8080
+```
+
+Open <http://127.0.0.1:8080/>. Behind a tunnel: `npx virunx -p 8080 -s myspeed`, then open the
+link on another device.
+
+## What it measures
+
+- **Latency** — 20 small requests in a row: the median and the 95th percentile.
+- **Small files** — 300 generated files (180 scripts, 90 images, 30 stylesheets, about 2.9 MB)
+  fetched 12 at a time, as a browser loads a page.
+- **Download** — the server streams incompressible bytes for 5 seconds.
+- **Upload** — POSTs of 1–32 MB for about 5 seconds, the size adapting to the link. Every request
+  is checked: the server answers with the number of bytes it received, and a body that did not
+  arrive whole is shown in red.
+
+Nothing is cached: every measured answer carries `cache-control: no-store`.
+
+## The log
+
+Under the cards. One line per test, plus the path — `direct (p2p)`, `RELAY` or `NO TUNNEL` —
+read from the tunnel's connector (`window.virunx`) when there is one, the browser and the
+network estimate. The button copies it; without the clipboard the text is selected instead.
+
+`server.mjs` prints one line per request to stdout.
+
+## Files
+
+```
+server.mjs         the server and the endpoints the page measures with
+public/index.html  the page: markup, styles and the measurements
+```

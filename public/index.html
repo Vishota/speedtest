@@ -1,0 +1,290 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Скорость соединения</title>
+<style>
+  :root { color-scheme: dark; --bg:#0b0f14; --card:#121821; --line:#223041; --text:#e6edf3; --dim:#8b98a5; --ok:#3fd68f; --warn:#f5b547; --bad:#f0616d; --accent:#58a6ff; }
+  * { box-sizing: border-box; }
+  body { margin:0; padding:16px; background:var(--bg); color:var(--text); font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
+  main { max-width:980px; margin:0 auto; }
+  h1 { font-size:19px; font-weight:650; margin:4px 0 2px; }
+  .sub { color:var(--dim); font-size:13px; margin-bottom:12px; word-break:break-all; }
+  .row { display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin:0 0 12px; }
+  .chip { display:inline-flex; align-items:center; gap:8px; padding:7px 13px; border-radius:999px; font-size:14px; border:1px solid var(--line); }
+  .chip i { width:9px; height:9px; border-radius:50%; background:var(--dim); }
+  .chip.ok { border-color:var(--ok); } .chip.ok i { background:var(--ok); }
+  .chip.warn { border-color:var(--warn); } .chip.warn i { background:var(--warn); }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(190px,1fr)); gap:10px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:14px 16px 16px; min-height:112px; position:relative; overflow:hidden; }
+  .card .label { color:var(--dim); font-size:13px; }
+  .card .value { font-size:34px; font-weight:650; letter-spacing:-.5px; font-variant-numeric:tabular-nums; margin-top:4px; white-space:nowrap; }
+  .card .value small { font-size:15px; font-weight:500; color:var(--dim); margin-left:5px; letter-spacing:0; }
+  .card .note { color:var(--dim); font-size:12px; margin-top:3px; }
+  .card .bar { position:absolute; left:0; bottom:0; height:3px; width:0; background:var(--accent); }
+  .card.live { border-color:var(--accent); } .card.live .value { color:var(--accent); }
+  .card.live .bar { width:100%; background:linear-gradient(90deg,transparent,var(--accent) 50%,transparent); background-size:50% 100%; animation:slide 1.1s linear infinite; }
+  @keyframes slide { from { background-position:-60% 0; } to { background-position:160% 0; } }
+  .card.fail { border-color:var(--bad); } .card.fail .value { color:var(--bad); font-size:18px; white-space:normal; }
+  button { font:inherit; font-size:15px; padding:10px 18px; border-radius:10px; border:1px solid var(--line); background:#1a2330; color:var(--text); cursor:pointer; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#04101f; font-weight:650; }
+  button:disabled { opacity:.5; cursor:default; }
+  details { margin-top:14px; }
+  summary { cursor:pointer; color:var(--dim); font-size:14px; padding:4px 0; }
+  pre { margin:6px 0 0; background:#0d131b; border:1px solid var(--line); border-radius:12px; padding:12px; font:12px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace; white-space:pre-wrap; word-break:break-word; color:#b9c6d3; max-height:360px; overflow:auto; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Скорость соединения</h1>
+  <div class="sub" id="host"></div>
+  <div class="row">
+    <span class="chip" id="chip"><i></i><span id="chipText">соединяемся…</span></span>
+    <button class="primary" id="again">Ещё раз</button>
+    <button id="copy">Скопировать лог</button>
+  </div>
+  <div class="grid">
+    <div class="card" id="c-down"><div class="label">Загрузка</div><div class="value">—</div><div class="note"></div><div class="bar"></div></div>
+    <div class="card" id="c-up"><div class="label">Отдача</div><div class="value">—</div><div class="note"></div><div class="bar"></div></div>
+    <div class="card" id="c-small"><div class="label">Маленькие файлы</div><div class="value">—</div><div class="note"></div><div class="bar"></div></div>
+    <div class="card" id="c-lat"><div class="label">Задержка</div><div class="value">—</div><div class="note"></div><div class="bar"></div></div>
+  </div>
+  <details>
+    <summary>Лог — скопируйте и отправьте разработчику</summary>
+    <pre id="log"></pre>
+  </details>
+</main>
+<script>
+  const $ = (id) => document.getElementById(id);
+  const now = () => performance.now();
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const MB = 1048576;
+  const uniq = (path) => path + (path.includes('?') ? '&' : '?') + 'r=' + Math.random().toString(36).slice(2);
+  const mbit = (bytes, ms) => (bytes * 8) / (ms / 1000) / 1e6;
+  const fmt = (v) => (v >= 100 ? Math.round(v) : v >= 10 ? v.toFixed(1) : v.toFixed(2));
+  const quantile = (sorted, p) => sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * p))];
+  let running = false;
+  const errors = [];
+
+  /* как идёт трафик: напрямую к машине владельца или через релей — говорит коннектор virunx */
+  function channel() {
+    const v = window.virunx;
+    if (!v) return { kind: 'warn', text: 'без туннеля virunx', raw: null };
+    const raw = { state: v.state, candidates: v.candidates, retries: v.retries, lastError: v.lastError, cookies: v.cookies, marks: v.marks };
+    if (v.state === 'connected') return { kind: 'ok', text: 'напрямую (p2p)', raw };
+    return { kind: 'warn', text: 'через релей — прямой канал ' + (v.state || 'не открыт'), raw };
+  }
+  function showChannel() {
+    const c = channel();
+    $('chip').className = 'chip ' + c.kind;
+    $('chipText').textContent = c.text;
+    return c;
+  }
+  async function waitChannel() {
+    for (let i = 0; i < 70 && window.virunx && window.virunx.state !== 'connected'; i++) await sleep(100);
+    return showChannel();
+  }
+
+  function card(id) {
+    const el = $(id);
+    return {
+      live(html) { el.className = 'card live'; el.querySelector('.value').innerHTML = html; el.querySelector('.note').textContent = ''; },
+      done(html, note) { el.className = 'card'; el.querySelector('.value').innerHTML = html; el.querySelector('.note').textContent = note || ''; },
+      fail(text) { el.className = 'card fail'; el.querySelector('.value').textContent = text; el.querySelector('.note').textContent = ''; },
+      cut() { el.className = 'card fail'; el.querySelector('.note').style.color = 'var(--bad)'; },
+      reset() { el.className = 'card'; el.querySelector('.value').textContent = '—'; el.querySelector('.note').textContent = ''; },
+    };
+  }
+  async function test(id, name, fn) {
+    try { return await fn(card(id)); }
+    catch (e) { card(id).fail('не получилось: ' + (e && e.message ? e.message : e)); errors.push(name + ': ' + (e && e.message ? e.message : e)); return null; }
+  }
+
+  async function measureLatency(c) {
+    const t = [];
+    for (let i = 0; i < 20; i++) {
+      const a = now();
+      const r = await fetch(uniq('/api/ping'), { cache: 'no-store' });
+      await r.arrayBuffer();
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      t.push(now() - a);
+      c.live(Math.round(quantile(t.slice().sort((x, y) => x - y), 0.5)) + '<small>мс</small>');
+    }
+    t.sort((a, b) => a - b);
+    const r = { n: 20, p50: quantile(t, 0.5), p95: quantile(t, 0.95) };
+    c.done(Math.round(r.p50) + '<small>мс</small>', 'медиана из 20; 95 % — ' + Math.round(r.p95) + ' мс');
+    return r;
+  }
+
+  /* как страница грузит статику: много небольших файлов, 12 параллельно */
+  async function measureSmall(c) {
+    const info = await (await fetch(uniq('/api/info'))).json();
+    const pool = 12;
+    const times = [];
+    let bytes = 0;
+    let next = 0;
+    let failed = 0;
+    const t0 = now();
+    const worker = async () => {
+      for (;;) {
+        const i = next++;
+        if (i >= info.small) return;
+        const a = now();
+        try {
+          const r = await fetch(uniq('/api/small/' + i), { cache: 'no-store' });
+          const b = await r.arrayBuffer();
+          if (!r.ok) throw new Error('HTTP ' + r.status);
+          bytes += b.byteLength;
+          times.push(now() - a);
+        } catch (e) {
+          failed++;
+          errors.push('small ' + i + ': ' + (e && e.message ? e.message : e));
+        }
+      }
+    };
+    const ticker = setInterval(() => c.live(times.length + '<small>из ' + info.small + '</small>'), 100);
+    await Promise.all(Array.from({ length: pool }, worker));
+    clearInterval(ticker);
+    if (!times.length) throw new Error('no file arrived');
+    const ms = now() - t0;
+    times.sort((a, b) => a - b);
+    const r = { count: info.small, ok: times.length, bytes, ms, perSec: (times.length / ms) * 1000, p50: quantile(times, 0.5), p95: quantile(times, 0.95), pool, failed };
+    c.done(r.perSec.toFixed(0) + '<small>файлов/с</small>', times.length + ' файлов, ' + (bytes / MB).toFixed(2) + ' МБ за ' + (ms / 1000).toFixed(2) + ' с; файл ' + Math.round(r.p50) + ' / ' + Math.round(r.p95) + ' мс (50 / 95 %)');
+    return r;
+  }
+
+  /* большой файл: сервер льёт 5 секунд, страница считает байты */
+  async function measureDown(c) {
+    const a = now();
+    const r = await fetch(uniq('/api/big?sec=5'), { cache: 'no-store' });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const ttfb = now() - a;
+    const reader = r.body.getReader();
+    let bytes = 0;
+    let first = 0;
+    let bucketStart = 0;
+    let bucketBytes = 0;
+    const perSecond = [];
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!first) { first = now(); bucketStart = first; }
+      bytes += value.byteLength;
+      bucketBytes += value.byteLength;
+      const t = now();
+      if (t - bucketStart >= 1000) {
+        perSecond.push(+mbit(bucketBytes, t - bucketStart).toFixed(1));
+        bucketBytes = 0;
+        bucketStart = t;
+        c.live(fmt(mbit(bytes, t - first)) + '<small>Мбит/с</small>');
+      }
+    }
+    if (!first) throw new Error('empty body');
+    const ms = now() - first;
+    const out = { bytes, ms, ttfb, avg: mbit(bytes, ms), peak: Math.max(0, ...perSecond), perSecond };
+    c.done(fmt(out.avg) + '<small>Мбит/с</small>', (bytes / MB).toFixed(1) + ' МБ за ' + (ms / 1000).toFixed(2) + ' с; пик ' + fmt(out.peak) + '; первый байт ' + Math.round(ttfb) + ' мс');
+    return out;
+  }
+
+  /* отдача: запросы по 1–32 МБ около 5 секунд; размер подстраивается под канал */
+  async function measureUp(c) {
+    let size = MB;
+    const rates = [];
+    let bytes = 0;
+    let cut = 0; // запросы, до дошедшие целиком
+    const t0 = now();
+    for (let i = 0; i < 60; i++) {
+      if (i > 1 && now() - t0 > 5000) break;
+      const a = now();
+      const r = await fetch(uniq('/api/upload'), { method: 'POST', body: new Uint8Array(size), cache: 'no-store' });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const ms = now() - a;
+      if (j.bytes !== size) {
+        cut++;
+        errors.push('upload: sent ' + size + ' B, the server received ' + j.bytes + ' B — the body was cut on the way');
+      }
+      bytes += j.bytes || size;
+      rates.push(mbit(j.bytes || size, ms));
+      c.live(fmt(mbit(bytes, now() - t0)) + '<small>Мбит/с</small>');
+      if (i === 0 && ms > 0) size = Math.max(MB, Math.min(32 * MB, Math.round((bytes / ms) * 2500 / MB) * MB));
+    }
+    const ms = now() - t0;
+    const out = { bytes, ms, requests: rates.length, size, cut, avg: mbit(bytes, ms), best: Math.max(...rates), rates };
+    c.done(fmt(out.avg) + '<small>Мбит/с</small>', cut ? 'обрезано ' + cut + ' из ' + out.requests + ' запросов — данные дошли не целиком' : (bytes / MB).toFixed(1) + ' МБ за ' + (ms / 1000).toFixed(2) + ' с; лучший запрос ' + fmt(out.best) + '; ' + out.requests + ' шт. по ' + out.size / MB + ' МБ');
+    if (cut) c.cut();
+    return out;
+  }
+
+  function renderLog(o) {
+    const v = o.channelAfter || o.channelBefore;
+    const cands = v && v.candidates && v.candidates.length ? v.candidates.join(', ') : '—';
+    const conn = navigator.connection || {};
+    const L = [];
+    L.push('=== speedtest ' + o.started.toISOString() + ' ===');
+    L.push('page     ' + location.href);
+    L.push('path     ' + (o.direct ? 'direct (p2p)' : v ? 'RELAY (no direct channel)' : 'NO TUNNEL (no virunx connector)') + ' · state ' + (v ? v.state : 'no connector') + ' · candidates ' + cands + ' · retries ' + (v ? v.retries : '-') + ' · lastError ' + (v && v.lastError ? v.lastError : '-'));
+    L.push('network  ' + (conn.type || '?') + ' · ' + (conn.effectiveType || '?') + ' · browser estimate ' + (conn.downlink == null ? '?' : conn.downlink) + ' Mbit/s, rtt ' + (conn.rtt == null ? '?' : conn.rtt) + ' ms');
+    L.push('browser  ' + navigator.userAgent);
+    L.push('screen   ' + window.innerWidth + 'x' + window.innerHeight + ' · dpr ' + window.devicePixelRatio);
+    if (v && v.marks) L.push('marks    ' + v.marks.map((m) => m[0] + '@' + m[1]).join(' '));
+    if (o.latency) L.push('latency  p50 ' + Math.round(o.latency.p50) + ' ms · p95 ' + Math.round(o.latency.p95) + ' ms · ' + o.latency.n + ' requests');
+    if (o.small) L.push('small    ' + o.small.ok + '/' + o.small.count + ' files · ' + (o.small.bytes / MB).toFixed(2) + ' MB · ' + (o.small.ms / 1000).toFixed(2) + ' s · ' + o.small.perSec.toFixed(0) + ' files/s · per file p50 ' + Math.round(o.small.p50) + ' ms, p95 ' + Math.round(o.small.p95) + ' ms · pool ' + o.small.pool + ' · failed ' + o.small.failed);
+    if (o.down) {
+      L.push('download ' + fmt(o.down.avg) + ' Mbit/s · peak ' + fmt(o.down.peak) + ' · ' + (o.down.bytes / MB).toFixed(1) + ' MB in ' + (o.down.ms / 1000).toFixed(2) + ' s · ttfb ' + Math.round(o.down.ttfb) + ' ms');
+      L.push('         per second: ' + o.down.perSecond.join(' '));
+    }
+    if (o.up) {
+      L.push('upload   ' + fmt(o.up.avg) + ' Mbit/s · best request ' + fmt(o.up.best) + ' · ' + (o.up.bytes / MB).toFixed(1) + ' MB in ' + (o.up.ms / 1000).toFixed(2) + ' s · ' + o.up.requests + ' requests of ' + o.up.size / MB + ' MB' + (o.up.cut ? ' · CUT ' + o.up.cut + ' requests did not arrive whole' : ' · all arrived whole'));
+      L.push('         per request: ' + o.up.rates.map(fmt).join(' '));
+    }
+    L.push('errors   ' + (errors.length ? errors.join(' | ') : 'none'));
+    return L.join('\n');
+  }
+
+  async function run() {
+    if (running) return;
+    running = true;
+    $('again').disabled = true;
+    errors.length = 0;
+    $('log').textContent = '';
+    ['c-down', 'c-up', 'c-small', 'c-lat'].forEach((id) => card(id).reset());
+    const o = { started: new Date() };
+    o.channelBefore = (await waitChannel()).raw;
+    o.latency = await test('c-lat', 'latency', measureLatency);
+    o.small = await test('c-small', 'small files', measureSmall);
+    o.down = await test('c-down', 'download', measureDown);
+    o.up = await test('c-up', 'upload', measureUp);
+    const after = showChannel();
+    o.channelAfter = after.raw;
+    o.direct = after.kind === 'ok';
+    $('log').textContent = renderLog(o);
+    running = false;
+    $('again').disabled = false;
+  }
+
+  $('host').textContent = location.host;
+  $('again').onclick = run;
+  $('copy').onclick = async () => {
+    const text = $('log').textContent;
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      $('copy').textContent = 'Скопировано';
+    } catch (e) {
+      const range = document.createRange();
+      range.selectNode($('log'));
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      $('copy').textContent = 'Выделено — скопируйте вручную';
+    }
+    setTimeout(() => { $('copy').textContent = 'Скопировать лог'; }, 2000);
+  };
+  showChannel();
+  run();
+</script>
+</body>
+</html>
