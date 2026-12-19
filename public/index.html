@@ -63,6 +63,11 @@
   const now = () => performance.now();
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const MB = 1048576;
+  // длительность прогонов задаётся в адресе после # (в сеть не отправляется): #t=20 — секунд
+  // льётся большая загрузка, #c=6 — секунд длится контроль из интернета (0 — без контроля)
+  const opt = new URLSearchParams(location.hash.slice(1));
+  const T = Math.max(1, Math.min(120, Number(opt.get('t')) || 8));
+  const C = Math.max(0, Math.min(120, opt.has('c') ? Number(opt.get('c')) || 0 : 8));
   const uniq = (path) => path + (path.includes('?') ? '&' : '?') + 'r=' + Math.random().toString(36).slice(2);
   const mbit = (bytes, ms) => (bytes * 8) / (ms / 1000) / 1e6;
   const fmt = (v) => (v >= 100 ? Math.round(v) : v >= 10 ? v.toFixed(1) : v.toFixed(2));
@@ -157,10 +162,10 @@
     return r;
   }
 
-  /* большой файл: сервер льёт 8 секунд, страница считает байты */
+  /* большой файл: сервер льёт T секунд (по умолчанию 8), страница считает байты */
   async function measureDown(c) {
     const a = now();
-    const r = await fetch(uniq('/api/big?sec=8'), { cache: 'no-store' });
+    const r = await fetch(uniq('/api/big?sec=' + T), { cache: 'no-store' });
     if (!r.ok) throw new Error('HTTP ' + r.status);
     const ttfb = now() - a;
     const reader = r.body.getReader();
@@ -230,7 +235,12 @@
     let bucketStart = 0;
     let bucketBytes = 0;
     const perSecond = [];
-    while (!first || now() - first < 8000) {
+    const total = C * 1000;
+    if (!total) {
+      c.done('—', 'пропущен: в адресе c=0');
+      return undefined;
+    }
+    while (!first || now() - first < total) {
       const ctl = new AbortController();
       const r = await fetch(INTERNET + '/__down?bytes=50000000&r=' + Math.random().toString(36).slice(2), { mode: 'cors', cache: 'no-store', signal: ctl.signal });
       if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -249,10 +259,10 @@
             bucketStart = t;
             c.live(fmt(mbit(bytes, t - first)) + '<small>Мбит/с</small>');
           }
-          if (t - first >= 8000) { ctl.abort(); break; }
+          if (t - first >= total) { ctl.abort(); break; }
         }
       } catch (e) {
-        if (!first || now() - first < 7000) throw e; // aborted on purpose after the full run only
+        if (!first || now() - first < total - 1000) throw e; // aborted on purpose after the full run only
       }
     }
     const ms = now() - first;

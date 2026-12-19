@@ -64,7 +64,7 @@ const server = http.createServer((req, res) => {
     return res.end(f.body);
   }
   if (u.pathname === '/api/big') {
-    const seconds = Math.min(30, Number(u.searchParams.get('sec')) || 5);
+    const seconds = Math.min(120, Number(u.searchParams.get('sec')) || 5);
     const max = Math.min(2 ** 35, Number(u.searchParams.get('max')) || 2 ** 34); // 16 GB: 5 s at any speed
     res.writeHead(200, { 'content-type': 'application/octet-stream', ...NO_STORE });
     const end = Date.now() + seconds * 1000;
