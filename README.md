@@ -22,13 +22,16 @@ link on another device.
 - **Small files** — 300 generated files (180 scripts, 90 images, 30 stylesheets, about 2.9 MB)
   fetched 12 at a time, as a browser loads a page.
 - **Download** — the server streams incompressible bytes for 5 seconds.
+- **Four files at once** — four such downloads in parallel, as a page with several heavy
+  files; the number is their sum. A tunnel opens several connections to the owner's machine,
+  so this shows what they give together.
 - **Upload** — POSTs of 1–32 MB for about 5 seconds, the size adapting to the link. Every request
   is checked: the server answers with the number of bytes it received, and a body that did not
   arrive whole is shown in red.
 
-- **Control** — the same download and upload over plain HTTPS to the nearest Cloudflare edge
-  (`speed.cloudflare.com`), without the tunnel: what the network itself can do, next to what the
-  tunnel does. The log ends with the ratio of the two.
+- **Control** — the same download, four downloads and upload over plain HTTPS to the nearest
+  Cloudflare edge (`speed.cloudflare.com`), without the tunnel: what the network itself can do,
+  next to what the tunnel does. The log ends with the ratios of the two.
 
 Nothing is cached: every measured answer carries `cache-control: no-store`.
 

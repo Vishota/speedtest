@@ -47,10 +47,12 @@
   </div>
   <div class="grid">
     <div class="card" id="c-down"><div class="label">Загрузка</div><div class="value">—</div><div class="note"></div><div class="bar"></div></div>
+    <div class="card" id="c-four"><div class="label">4 файла сразу</div><div class="value">—</div><div class="note"></div><div class="bar"></div></div>
     <div class="card" id="c-up"><div class="label">Отдача</div><div class="value">—</div><div class="note"></div><div class="bar"></div></div>
     <div class="card" id="c-small"><div class="label">Маленькие файлы</div><div class="value">—</div><div class="note"></div><div class="bar"></div></div>
     <div class="card" id="c-lat"><div class="label">Задержка</div><div class="value">—</div><div class="note"></div><div class="bar"></div></div>
     <div class="card" id="c-cdown"><div class="label">Загрузка — контроль из интернета</div><div class="value">—</div><div class="note"></div><div class="bar"></div></div>
+    <div class="card" id="c-cfour"><div class="label">4 файла сразу — контроль из интернета</div><div class="value">—</div><div class="note"></div><div class="bar"></div></div>
     <div class="card" id="c-cup"><div class="label">Отдача — контроль в интернет</div><div class="value">—</div><div class="note"></div><div class="bar"></div></div>
   </div>
   <details>
@@ -79,7 +81,7 @@
   function channel() {
     const v = window.virunx;
     if (!v) return { kind: 'warn', text: 'без туннеля virunx', raw: null };
-    const raw = { state: v.state, candidates: v.candidates, retries: v.retries, lastError: v.lastError, cookies: v.cookies, marks: v.marks };
+    const raw = { state: v.state, channels: v.channels, candidates: v.candidates, retries: v.retries, lastError: v.lastError, cookies: v.cookies, marks: v.marks };
     if (v.state === 'connected') return { kind: 'ok', text: 'напрямую (p2p)', raw };
     return { kind: 'warn', text: 'через релей — прямой канал ' + (v.state || 'не открыт'), raw };
   }
@@ -195,6 +197,34 @@
     return out;
   }
 
+  /* четыре больших файла сразу — как страница с несколькими тяжёлыми файлами. Каждый идёт по своему
+   * соединению (туннель открывает их несколько), скорость — сумма четырёх за общее окно */
+  async function measureFour(c) {
+    const st = { total: 0, first: 0, ends: [] };
+    const one = async (i) => {
+      const r = await fetch(uniq('/api/big?sec=' + T + '&n=' + i), { cache: 'no-store' });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const reader = r.body.getReader();
+      let bytes = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!st.first) st.first = now();
+        bytes += value.byteLength;
+        st.total += value.byteLength;
+      }
+      st.ends.push({ bytes, end: now() });
+    };
+    const ticker = setInterval(() => { if (st.first) c.live(fmt(mbit(st.total, now() - st.first)) + '<small>Мбит/с</small>'); }, 250);
+    try { await Promise.all([0, 1, 2, 3].map(one)); } finally { clearInterval(ticker); }
+    if (!st.first || st.ends.length < 4) throw new Error('empty body');
+    const ms = Math.max(...st.ends.map((e) => e.end)) - st.first;
+    const each = st.ends.map((e) => mbit(e.bytes, e.end - st.first));
+    const out = { bytes: st.total, ms, avg: mbit(st.total, ms), each };
+    c.done(fmt(out.avg) + '<small>Мбит/с</small>', 'сумма четырёх; каждый ' + each.map(fmt).join(' / '));
+    return out;
+  }
+
   /* отдача: запросы по 1–32 МБ около 5 секунд; размер подстраивается под канал */
   async function measureUp(c) {
     let size = MB;
@@ -271,6 +301,43 @@
     return out;
   }
 
+  /* контроль того же: четыре параллельные загрузки по обычному HTTPS, каждая до конца окна */
+  async function measureControlFour(c) {
+    const total = C * 1000;
+    if (!total) {
+      c.done('—', 'пропущен: в адресе c=0');
+      return undefined;
+    }
+    const st = { bytes: 0, first: 0 };
+    let stop = false;
+    const one = async () => {
+      while (!stop) {
+        const ctl = new AbortController();
+        const r = await fetch(INTERNET + '/__down?bytes=50000000&r=' + Math.random().toString(36).slice(2), { mode: 'cors', cache: 'no-store', signal: ctl.signal });
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        const reader = r.body.getReader();
+        try {
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (!st.first) st.first = now();
+            st.bytes += value.byteLength;
+            if (now() - st.first >= total) { stop = true; ctl.abort(); break; }
+          }
+        } catch (e) {
+          if (!stop) throw e; // aborted on purpose after the full run only
+        }
+      }
+    };
+    const ticker = setInterval(() => { if (st.first) c.live(fmt(mbit(st.bytes, now() - st.first)) + '<small>Мбит/с</small>'); }, 250);
+    try { await Promise.all([0, 1, 2, 3].map(one)); } finally { clearInterval(ticker); }
+    if (!st.first) throw new Error('empty body');
+    const ms = now() - st.first;
+    const out = { bytes: st.bytes, ms, avg: mbit(st.bytes, ms) };
+    c.done(fmt(out.avg) + '<small>Мбит/с</small>', 'сумма четырёх; ' + (st.bytes / MB).toFixed(1) + ' МБ за ' + (ms / 1000).toFixed(1) + ' с');
+    return out;
+  }
+
   async function measureControlUp(c) {
     let size = MB;
     const rates = [];
@@ -301,7 +368,7 @@
     const L = [];
     L.push('=== speedtest ' + o.started.toISOString() + ' ===');
     L.push('page     ' + location.href);
-    L.push('path     ' + (o.direct ? 'direct (p2p)' : v ? 'RELAY (no direct channel)' : 'NO TUNNEL (no virunx connector)') + ' · state ' + (v ? v.state : 'no connector') + ' · candidates ' + cands + ' · retries ' + (v ? v.retries : '-') + ' · lastError ' + (v && v.lastError ? v.lastError : '-'));
+    L.push('path     ' + (o.direct ? 'direct (p2p)' : v ? 'RELAY (no direct channel)' : 'NO TUNNEL (no virunx connector)') + ' · state ' + (v ? v.state : 'no connector') + ' · connections ' + (v && v.channels != null ? v.channels : '-') + ' · candidates ' + cands + ' · retries ' + (v ? v.retries : '-') + ' · lastError ' + (v && v.lastError ? v.lastError : '-'));
     L.push('network  ' + (conn.type || '?') + ' · ' + (conn.effectiveType || '?') + ' · browser estimate ' + (conn.downlink == null ? '?' : conn.downlink) + ' Mbit/s, rtt ' + (conn.rtt == null ? '?' : conn.rtt) + ' ms');
     L.push('browser  ' + navigator.userAgent);
     L.push('screen   ' + window.innerWidth + 'x' + window.innerHeight + ' · dpr ' + window.devicePixelRatio);
@@ -312,6 +379,7 @@
       L.push('download ' + fmt(o.down.avg) + ' Mbit/s · peak ' + fmt(o.down.peak) + ' · ' + (o.down.bytes / MB).toFixed(1) + ' MB in ' + (o.down.ms / 1000).toFixed(2) + ' s · ttfb ' + Math.round(o.down.ttfb) + ' ms');
       L.push('         per second: ' + o.down.perSecond.join(' '));
     }
+    if (o.four) L.push('four     ' + fmt(o.four.avg) + ' Mbit/s in sum · each ' + o.four.each.map(fmt).join(' / ') + ' · ' + (o.four.bytes / MB).toFixed(1) + ' MB in ' + (o.four.ms / 1000).toFixed(2) + ' s');
     if (o.up) {
       L.push('upload   ' + fmt(o.up.avg) + ' Mbit/s · best request ' + fmt(o.up.best) + ' · ' + (o.up.bytes / MB).toFixed(1) + ' MB in ' + (o.up.ms / 1000).toFixed(2) + ' s · ' + o.up.requests + ' requests of ' + o.up.size / MB + ' MB' + (o.up.cut ? ' · CUT ' + o.up.cut + ' requests did not arrive whole' : ' · all arrived whole'));
       L.push('         per request: ' + o.up.rates.map(fmt).join(' '));
@@ -320,8 +388,10 @@
       L.push('internet download ' + fmt(o.controlDown.avg) + ' Mbit/s · peak ' + fmt(o.controlDown.peak) + ' · plain HTTPS to Cloudflare, no tunnel');
       L.push('         per second: ' + o.controlDown.perSecond.join(' '));
     }
+    if (o.controlDown && o.controlFour) L.push('internet four     ' + fmt(o.controlFour.avg) + ' Mbit/s in sum · plain HTTPS to Cloudflare, no tunnel');
     if (o.controlUp) L.push('internet upload ' + fmt(o.controlUp.avg) + ' Mbit/s · best request ' + fmt(o.controlUp.best) + ' · plain HTTPS to Cloudflare, no tunnel');
     if (o.down && o.controlDown && o.controlDown.avg > 0) L.push('ratio    tunnel / internet, download: ' + Math.round((o.down.avg / o.controlDown.avg) * 100) + ' %');
+    if (o.four && o.controlFour && o.controlFour.avg > 0) L.push('ratio    tunnel / internet, four files: ' + Math.round((o.four.avg / o.controlFour.avg) * 100) + ' %');
     L.push('errors   ' + (errors.length ? errors.join(' | ') : 'none'));
     return L.join('\n');
   }
@@ -332,14 +402,16 @@
     $('again').disabled = true;
     errors.length = 0;
     $('log').textContent = '';
-    ['c-down', 'c-up', 'c-small', 'c-lat', 'c-cdown', 'c-cup'].forEach((id) => card(id).reset());
+    ['c-down', 'c-four', 'c-up', 'c-small', 'c-lat', 'c-cdown', 'c-cfour', 'c-cup'].forEach((id) => card(id).reset());
     const o = { started: new Date() };
     o.channelBefore = (await waitChannel()).raw;
     o.latency = await test('c-lat', 'latency', measureLatency);
     o.small = await test('c-small', 'small files', measureSmall);
     o.down = await test('c-down', 'download', measureDown);
+    o.four = await test('c-four', 'four files', measureFour);
     o.up = await test('c-up', 'upload', measureUp);
     o.controlDown = await test('c-cdown', 'internet download', measureControlDown);
+    o.controlFour = await test('c-cfour', 'internet four files', measureControlFour);
     o.controlUp = await test('c-cup', 'internet upload', measureControlUp);
     const after = showChannel();
     o.channelAfter = after.raw;
